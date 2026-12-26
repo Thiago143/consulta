@@ -79,6 +79,12 @@ function calco(s, oficina) {
       if (e && e.name === 'OperationError') location.reload()
     }
   }
+  // Supervisões e fotos para o relatório: lidas só quando o relatório é gerado.
+  window.vitrineSupervisoes = async () => {
+    if (!quadro.praia) return null
+    const d = await of.ler(chave, 'fotos.bin')
+    return {...d, lido: d.id === quadro.praia.id ? quadro.praia.lido : d.gerado}
+  }
   window.fetch = async (alvo, opt) => {
     const u = new URL(typeof alvo === 'string' ? alvo : alvo.url, location.href)
     if (!(opt && opt.method === 'POST' && u.origin === location.origin && u.pathname.endsWith('/eventos'))) return real(alvo, opt)
