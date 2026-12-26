@@ -1,0 +1,154 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex,nofollow,noarchive">
+<meta name="referrer" content="no-referrer">
+<title>Acesso restrito</title>
+<style>
+html,body{height:100%;margin:0}
+body{background:#1c2127;color:#f6f7f9;font:16px/1.45 system-ui,-apple-system,"Segoe UI",sans-serif;display:grid;place-items:center}
+main{width:min(92vw,430px);border:1px solid #495260;background:#252a31;padding:26px 24px 20px}
+h1{font-size:19px;margin:0 0 6px;letter-spacing:.02em}
+p{margin:0 0 14px;color:#bdc6d0}
+form{display:grid;gap:10px;margin:0 0 12px}
+input,button{font:inherit;padding:12px;border:1px solid #495260;background:#1c2127;color:#f6f7f9;border-radius:0}
+input{letter-spacing:.06em;text-transform:uppercase}
+button{background:#8abbff;color:#111418;border-color:#8abbff;font-weight:600;cursor:pointer}
+button:disabled{opacity:.55;cursor:default}
+#estado{min-height:1.45em;color:#fbb360;margin:0 0 10px}
+.nota{font-size:13px;margin:0;color:#8f99a8}
+</style>
+</head>
+<body>
+<main id="porta">
+<h1>Acesso restrito</h1>
+<p>Informe o código pessoal que você recebeu.</p>
+<form id="entrada">
+<input id="codigo" autocomplete="off" autocapitalize="characters" autocorrect="off" spellcheck="false" aria-label="Código pessoal">
+<button id="entrar">Entrar</button>
+</form>
+<p id="estado" role="status"></p>
+<p class="nota">Consulta pessoal e intransferível. Não repasse o endereço nem o código.</p>
+</main>
+<script>
+;(() => {
+'use strict'
+const REPO = "Thiago143/consulta", RAMO = 'dados', GUARDA = 'porta.acesso.v1', LER_MS = 75000, REPETIR_MS = 15000
+const ALFABETO = '23456789ABCDEFGHJKMNPQRSTVWXYZ'
+const $ = id => document.getElementById(id)
+
+// A parte abaixo roda duas vezes: aqui, para abrir, e de novo dentro da página aberta, para atualizar.
+function oficina(REPO, RAMO) {
+  const b64 = s => Uint8Array.from(atob(s), c => c.charCodeAt(0))
+  async function buscar(nome) {
+    try {
+      const r = await fetch('https://api.github.com/repos/' + REPO + '/contents/' + nome + '?ref=' + RAMO,
+        {cache: 'no-cache', headers: {Accept: 'application/vnd.github.raw+json'}})
+      if (r.ok) return await r.text()
+    } catch (e) {}
+    const r = await fetch('https://raw.githubusercontent.com/' + REPO + '/' + RAMO + '/' + nome + '?t=' + Math.floor(Date.now() / 60000), {cache: 'no-store'})
+    if (!r.ok) throw Object.assign(Error('sem leitura'), {ausente: r.status === 404})
+    return await r.text()
+  }
+  async function abrir(chave, caixa, nome) {
+    const k = await crypto.subtle.importKey('raw', chave, 'AES-GCM', false, ['decrypt'])
+    return new Uint8Array(await crypto.subtle.decrypt(
+      {name: 'AES-GCM', iv: b64(caixa.iv), additionalData: new TextEncoder().encode(nome)}, k, b64(caixa.ct)))
+  }
+  async function ler(chave, nome) {
+    const claro = await abrir(chave, JSON.parse(await buscar(nome)), nome)
+    const fluxo = new Blob([claro]).stream().pipeThrough(new DecompressionStream('gzip'))
+    return JSON.parse(await new Response(fluxo).text())
+  }
+  return {b64, buscar, abrir, ler}
+}
+
+// Vai dentro da página aberta: responde às consultas dela com o quadro lido e recusa qualquer gravação.
+function calco(s, oficina) {
+  const real = window.fetch.bind(window), of = oficina(s.repo, s.ramo), chave = of.b64(s.chave)
+  let quadro = s.quadro, lido = Date.now(), relogio = 0
+  async function atualizar() {
+    try {
+      const novo = await of.ler(chave, 'quadro.bin')
+      if (novo.base !== quadro.base) return location.reload()
+      if (novo.gerado >= quadro.gerado) { quadro = novo; lido = Date.now() }
+    } catch (e) {
+      if (e && e.name === 'OperationError') location.reload()
+    }
+  }
+  window.fetch = async (alvo, opt) => {
+    const u = new URL(typeof alvo === 'string' ? alvo : alvo.url, location.href)
+    if (!(opt && opt.method === 'POST' && u.origin === location.origin && u.pathname.endsWith('/eventos'))) return real(alvo, opt)
+    if (!relogio) relogio = setInterval(atualizar, s.lerMs)
+    let p
+    try { p = JSON.parse(opt.body) } catch (e) { return new Response('', {status: 400}) }
+    if (p.ensaio !== false || !['abrir', 'estado'].includes(p.acao) || !Object.hasOwn(quadro.eventos, p.ev)) return new Response('', {status: 400})
+    const validade = quadro.validade * 1000
+    if (Date.now() - Date.parse(quadro.gerado) > validade || Date.now() - lido > validade) throw new TypeError('quadro antigo')
+    const corpo = p.acao === 'abrir' ? {...quadro.eventos[p.ev], ...s.eventos[p.ev]} : quadro.eventos[p.ev]
+    return new Response(JSON.stringify(corpo), {status: 200, headers: {'Content-Type': 'application/json'}})
+  }
+}
+
+const of = oficina(REPO, RAMO)
+const para = (texto, travar) => { $('estado').textContent = texto; $('entrar').disabled = !!travar }
+const guardado = () => { try { return JSON.parse(sessionStorage.getItem(GUARDA)) } catch (e) { return null } }
+const esquecer = () => { try { sessionStorage.removeItem(GUARDA) } catch (e) {} }
+// Falha passageira (rede ou publicação em curso): tenta de novo sozinha, sem prender quem já entrou.
+let vez = 0, tentativas = 0
+function depois(acesso, texto) {
+  const minha = vez
+  if (tentativas++ >= 40) return para(texto + ' Tente de novo.')
+  para(texto + ' Nova tentativa automática.')
+  setTimeout(() => { if (minha === vez) entrar(acesso) }, REPETIR_MS)
+}
+
+function partes(bruto) {
+  const limpo = [...String(bruto).toUpperCase()].filter(c => ALFABETO.includes(c)).join('')
+  return limpo.length === 24 ? {id: limpo.slice(0, 4), segredo: limpo.slice(4)} : null
+}
+async function derivar(segredo, sal, voltas) {
+  const mat = await crypto.subtle.importKey('raw', new TextEncoder().encode(segredo), 'PBKDF2', false, ['deriveBits'])
+  return new Uint8Array(await crypto.subtle.deriveBits({name: 'PBKDF2', hash: 'SHA-256', salt: of.b64(sal), iterations: voltas}, mat, 256))
+}
+
+async function entrar(acesso) {
+  if (!window.crypto || !crypto.subtle || typeof DecompressionStream !== 'function') return para('Atualize o navegador deste aparelho para abrir a consulta.')
+  vez++
+  para('Abrindo…', true)
+  let chaves
+  try { chaves = JSON.parse(await of.buscar('chaves.json')) } catch (e) { return depois(acesso, 'Sem conexão com a consulta.') }
+  if (chaves.encerrada) { esquecer(); return para('Consulta encerrada.') }
+  const p = chaves.pessoas && Object.hasOwn(chaves.pessoas, acesso.id) ? chaves.pessoas[acesso.id] : null
+  if (!p) { esquecer(); return para(acesso.segredo ? 'Código não reconhecido.' : 'Este acesso foi encerrado.') }
+  let pessoal, chave
+  try {
+    pessoal = acesso.pessoal ? of.b64(acesso.pessoal) : await derivar(acesso.segredo, p.sal, chaves.voltas)
+    chave = await of.abrir(pessoal, p, 'chave:' + acesso.id)
+  } catch (e) { esquecer(); return para(acesso.segredo ? 'Código não reconhecido.' : 'Informe o código de novo.') }
+  let base, quadro
+  try { [base, quadro] = await Promise.all([of.ler(chave, 'base.bin'), of.ler(chave, 'quadro.bin')]) }
+  catch (e) { return depois(acesso, 'Sem conexão com a consulta.') }
+  if (quadro.base !== base.id || !base.pagina.includes('<head>')) return depois(acesso, 'A consulta está sendo atualizada.')
+  try { sessionStorage.setItem(GUARDA, JSON.stringify({id: acesso.id, pessoal: btoa(String.fromCharCode(...pessoal))})) } catch (e) {}
+  const semente = {repo: REPO, ramo: RAMO, lerMs: LER_MS, chave: btoa(String.fromCharCode(...chave)), quadro, eventos: base.eventos}
+  const partida = '<script>(' + calco + ')(' + JSON.stringify(semente).replace(/</g, '\\u003c') + ',' + oficina + ')<\/script>'
+  document.open(); document.write(base.pagina.replace('<head>', '<head>' + partida)); document.close()
+}
+
+$('entrada').onsubmit = e => {
+  e.preventDefault()
+  const a = partes($('codigo').value)
+  if (!a) return para('Confira o código: são 24 letras e números.')
+  entrar(a)
+}
+const doEndereco = /^#c=/.test(location.hash) ? partes(decodeURIComponent(location.hash.slice(3))) : null
+if (/^#c=/.test(location.hash)) history.replaceState(null, '', location.pathname + location.search)
+if (doEndereco) entrar(doEndereco)
+else if (guardado() && guardado().id && guardado().pessoal) entrar(guardado())
+})()
+</script>
+</body>
+</html>
