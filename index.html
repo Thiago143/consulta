@@ -72,8 +72,9 @@ function calco(s, oficina) {
   async function atualizar() {
     try {
       const novo = await of.ler(chave, 'quadro.bin')
+      if (novo.gerado < quadro.gerado) return          // cópia atrasada do caminho reserva: fica o que já tem
       if (novo.base !== quadro.base) return location.reload()
-      if (novo.gerado >= quadro.gerado) { quadro = novo; lido = Date.now() }
+      quadro = novo; lido = Date.now()
     } catch (e) {
       if (e && e.name === 'OperationError') location.reload()
     }
@@ -135,7 +136,7 @@ async function entrar(acesso) {
   try { sessionStorage.setItem(GUARDA, JSON.stringify({id: acesso.id, pessoal: btoa(String.fromCharCode(...pessoal))})) } catch (e) {}
   const semente = {repo: REPO, ramo: RAMO, lerMs: LER_MS, chave: btoa(String.fromCharCode(...chave)), quadro, eventos: base.eventos}
   const partida = '<script>(' + calco + ')(' + JSON.stringify(semente).replace(/</g, '\\u003c') + ',' + oficina + ')<\/script>'
-  document.open(); document.write(base.pagina.replace('<head>', '<head>' + partida)); document.close()
+  document.open(); document.write(base.pagina.replace('<head>', () => '<head>' + partida)); document.close()
 }
 
 $('entrada').onsubmit = e => {
